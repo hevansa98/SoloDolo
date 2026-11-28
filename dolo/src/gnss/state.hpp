@@ -5,7 +5,7 @@
 #include <optional>
 
 #include "core/ownship.hpp"
-#include "solodolo.pb.h"
+#include "streams/gnss.pb.h"
 
 namespace dolo
 {

@@ -8,11 +8,15 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 out_dir="$repo_root/solo/Generated"
 
 mkdir -p "$out_dir"
+# The core protocol plus every stream's payload messages (proto/solodolo/v1/streams/*.proto).
+cd "$repo_root/proto"
 protoc \
-  --proto_path="$repo_root/proto" \
+  --proto_path=. \
   --swift_out="$out_dir" \
   --swift_opt=Visibility=Internal \
   --swift_opt=FileNaming=DropPath \
-  solodolo/v1/solodolo.proto
+  solodolo/v1/solodolo.proto solodolo/v1/streams/*.proto
 
-echo "Generated $(ls "$out_dir"/*.pb.swift)"
+echo "Generated:"
+ls "$out_dir"/*.pb.swift
+echo "A new *.pb.swift file must also be added to the Xcode target once (File > Add Files)."

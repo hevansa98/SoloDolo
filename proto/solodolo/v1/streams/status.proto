@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package solodolo.v1;
+
+option swift_prefix = "SD";
+
+// Stream "status", version 1: Dolo's own health, sent once a second.
+// Added without touching the Envelope, the handshake, or any other stream.
+message DoloStatus {
+  uint32 uptime_s         = 1;   // seconds since Dolo started
+  uint32 aircraft_tracked = 2;   // aircraft currently in the traffic picture
+  uint32 clients          = 3;   // Solo apps currently connected
+  bool   adsb_connected   = 4;   // connected to dump1090's SBS port
+  string gnss_receiver    = 5;   // GNSS receiver model, empty when GNSS is disabled
+}

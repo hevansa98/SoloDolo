@@ -29,12 +29,27 @@ function(dolo_library name)
 endfunction()
 
 # The wire contract is shared with Solo (the iOS app) and lives outside this directory.
+# The core protocol plus one file per stream under streams/: a new stream's .proto is picked up on the next configure.
+# Generated headers: "solodolo.pb.h" for the core protocol, "streams/<name>.pb.h" for each stream.
+# (An explicit protoc rule: protobuf_generate_cpp/protobuf_generate mis-declare the outputs of nested files.)
 set(SOLODOLO_PROTO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../proto/solodolo/v1)
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/gen)
-protobuf_generate_cpp(PROTO_SRCS PROTO_HDRS ${SOLODOLO_PROTO_DIR}/solodolo.proto
-                      PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/gen)
+file(GLOB SOLODOLO_STREAM_PROTOS CONFIGURE_DEPENDS ${SOLODOLO_PROTO_DIR}/streams/*.proto)
+set(PROTO_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/gen)
+file(MAKE_DIRECTORY ${PROTO_GEN_DIR}/streams)
+set(PROTO_SRCS)
+foreach(proto IN ITEMS ${SOLODOLO_PROTO_DIR}/solodolo.proto ${SOLODOLO_STREAM_PROTOS})
+  file(RELATIVE_PATH rel ${SOLODOLO_PROTO_DIR} ${proto})  # solodolo.proto, streams/status.proto
+  string(REGEX REPLACE "\\.proto$" "" base ${rel})
+  add_custom_command(
+    OUTPUT ${PROTO_GEN_DIR}/${base}.pb.cc ${PROTO_GEN_DIR}/${base}.pb.h
+    COMMAND ${Protobuf_PROTOC_EXECUTABLE} --cpp_out=${PROTO_GEN_DIR} -I ${SOLODOLO_PROTO_DIR} ${proto}
+    DEPENDS ${proto}
+    COMMENT "protoc ${rel}"
+    VERBATIM)
+  list(APPEND PROTO_SRCS ${PROTO_GEN_DIR}/${base}.pb.cc ${PROTO_GEN_DIR}/${base}.pb.h)
+endforeach()
 add_library(dolo_proto STATIC ${PROTO_SRCS})  # generated code: no project warning flags
-target_include_directories(dolo_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/gen)
+target_include_directories(dolo_proto PUBLIC ${PROTO_GEN_DIR})
 target_link_libraries(dolo_proto PUBLIC protobuf::libprotobuf)
 
 # Components, lowest layer first. Link dependencies mirror the include rule documented in ARCHITECTURE.md:
@@ -44,7 +59,7 @@ add_subdirectory(src/io)      # dolo_io:     sockets, serial port
 add_subdirectory(src/adsb)    # dolo_adsb:   SBS parsing, aircraft store
 add_subdirectory(src/gnss)    # dolo_gnss:   GNSS receivers
 add_subdirectory(src/server)  # dolo_server: client hub
-add_subdirectory(src/app)     # dolo_config + the dolo executable
+add_subdirectory(src/app)     # dolo_app (config, stream definitions) + the dolo executable
 
 enable_testing()
 add_subdirectory(tests)

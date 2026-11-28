@@ -9,6 +9,7 @@ Dolo is the Raspberry Pi half of SoloDolo. For the whole system (RF chain, iPad 
 - [Timing](#timing)
 - [Components](#components)
 - [Hub: talking to Solo](#hub-talking-to-solo)
+- [Streams](#streams)
 - [Traffic](#traffic)
 - [GNSS](#gnss-one-class-per-piece-of-hardware)
 - [Configuration and deployment](#configuration-and-deployment)
@@ -19,12 +20,14 @@ Dolo is the Raspberry Pi half of SoloDolo. For the whole system (RF chain, iPad 
 - Reads aircraft from `dump1090-mutability` (SBS text on `localhost:30003`).
 - Reads the receiver's own position from a GNSS module (or gpsd).
 - Merges aircraft by ICAO address and computes range and bearing from our own position.
-- Streams both to the Solo iPad app: protobuf on `:5555`, a JSON copy on `:5556` for debugging.
+- Streams both to the Solo iPad app as named, versioned **streams**: protobuf on `:5555`, a JSON copy on `:5556` for debugging.
+- Offers each stream by name, so new streams can be added without changing the protocol or rebuilding Solo
+  (see [`../docs/streams.md`](../docs/streams.md)).
 
 Boundaries:
 - Dolo never reads anything from `solo/` (the iOS app).
-- The only shared file is the wire contract `../proto/solodolo/v1/solodolo.proto`.
-  CMake generates the C++ from it at build time, and nothing generated is committed.
+- The only shared files are the wire contract `../proto/solodolo/v1/solodolo.proto` and the stream payloads in
+  `../proto/solodolo/v1/streams/`. CMake generates the C++ from them at build time, and nothing generated is committed.
 - ADS-B decoding stays in `dump1090-mutability`. Dolo only consumes its text output.
 
 ## Data flow
@@ -39,17 +42,20 @@ flowchart LR
     SBS --> STORE["AircraftStore<br/>merge per ICAO, prune"]
     RX -- "GnssState" --> MAIN["main.cpp wiring"]
     MAIN -- "ownship fix, else ownship_fallback" --> STORE
-    STORE -- "TrafficSnapshot @ traffic_hz" --> HUB["Hub"]
-    MAIN -- "GnssFix on every fix" --> HUB
+    STORE -- "traffic stream @ traffic_hz" --> HUB["Hub"]
+    MAIN -- "gnss stream on every fix" --> HUB
+    MAIN -- "status stream, 1 Hz" --> HUB
 
-    HUB -- "protobuf :5555" --> IPAD["Solo (iPad)"]
+    HUB -- "StreamData, protobuf :5555" --> IPAD["Solo (iPad)"]
     HUB -- "NDJSON :5556 (read-only)" --> DBG["nc / debugging"]
 ```
 
 - `main.cpp` only wires things together:
   - builds the receiver from the config
-  - connects the receiver's `onFix` to `Hub::broadcast`
-  - runs a timer that turns the `AircraftStore` into a `TrafficSnapshot`, using the latest ownship position
+  - defines the streams (`app/streams.cpp`)
+  - connects the receiver's `onFix` to `streams::publishGnss`
+  - runs a timer that turns the `AircraftStore` into a `TrafficSnapshot`, using the latest ownship position, and publishes it
+  - runs a one-second timer that publishes Dolo's own `status`
 
 ## Execution model
 
@@ -57,7 +63,7 @@ flowchart LR
 - **Everything is non-blocking:**
   - the SBS client, the gpsd client and the serial port
   - the two listening sockets and every client connection
-  - timers: traffic snapshots, the hub's hello-timeout sweep, reconnect retries
+  - timers: traffic snapshots, the 1 Hz `status` stream, the hub's hello-timeout sweep, reconnect retries
 - **Rule for callbacks:** never block. Slow work does not belong in Dolo.
 - **Inputs reconnect forever:** a dropped socket or a missing serial device is retried every 5 s, and the outage is
   logged once instead of on every retry.
@@ -116,21 +122,26 @@ sequenceDiagram
 
     I->>H: TCP connect to 5555
     Note over H: 10 s clock starts
-    I->>H: ClientHello with protocol_version 1
-    alt wrong version, wrong first frame, oversized frame, or no hello within 10 s
+    I->>H: ClientHello with protocol_version 2 and the streams Solo can decode
+    alt wrong first frame, oversized frame, or no hello within 10 s
+        H--xI: close
+    else wrong protocol_version
+        H-->>I: ServerHello naming Dolo's protocol_version
         H--xI: close
     else accepted
-        H-->>I: ServerHello (version, capabilities, pps_locked)
-        H-->>I: replay of the latest GnssFix and TrafficSnapshot
+        H->>H: grant the highest common version of each requested stream
+        H-->>I: ServerHello (catalog of all streams, granted streams, pps_locked)
+        H-->>I: replay of the latest value of each granted state stream
     end
     loop every update
-        H-->>I: GnssFix, TrafficSnapshot
+        H-->>I: StreamData for each granted stream
     end
     I->>H: Ping with seq 7
     H-->>I: Pong with seq 7
 ```
 
 - The replay means a new or reconnecting app has data immediately instead of waiting for the next update.
+- Replaying only covers `Latest` (state) streams. Events are not replayed, because an old event is not current.
 - Debug viewers on `:5556` skip the handshake entirely and just receive the JSON stream.
 
 ### One second of output
@@ -159,7 +170,7 @@ core  <-  io  <-  adsb / gnss / server  <-  app
   `core/ownship.hpp`.
 - Only `app` knows about the config file. `gnss/` takes its own `GnssSettings` struct, which `app/config` fills in.
 - Each folder is its own CMake static library with its own `CMakeLists.txt`:
-  `dolo_core`, `dolo_io`, `dolo_adsb`, `dolo_gnss`, `dolo_server`, `dolo_config`, plus `dolo_proto` for the generated
+  `dolo_core`, `dolo_io`, `dolo_adsb`, `dolo_gnss`, `dolo_server`, `dolo_app`, plus `dolo_proto` for the generated
   protobuf code.
 - The link dependencies between libraries are exactly the arrows above, so a folder cannot quietly start using one
   it should not.
@@ -171,8 +182,8 @@ core  <-  io  <-  adsb / gnss / server  <-  app
 | `io/` | `net.*` (non-blocking listener, reconnecting line-oriented `TcpClient`), `serial.*` (reconnecting `SerialPort`, raw bytes in and out) |
 | `adsb/` | `sbs.*` (parses dump1090 lines), `aircraft.*` (`AircraftStore`: merge per ICAO, prune, build `TrafficSnapshot`), `geo.hpp` (range and bearing) |
 | `gnss/` | GNSS receiver abstraction, see below |
-| `server/` | `hub.*` (handshake, keepalive, fan-out, JSON mirror), `framing.hpp` (4-byte big-endian length prefix, 1 MiB cap) |
-| `app/` | `main.cpp` (wiring only) and `config.*` (YAML; unknown keys and bad values are rejected at startup) |
+| `server/` | `hub.*` (handshake, stream negotiation, fan-out, JSON mirror), `streams.*` (stream definitions, registry, version negotiation), `outqueue.*` (per-client queue with per-stream limits), `framing.hpp` (4-byte big-endian length prefix, 1 MiB cap) |
+| `app/` | `main.cpp` (wiring only), `config.*` (YAML; unknown keys and bad values are rejected at startup), `streams.*` (the streams Dolo offers: the one place to add one) |
 
 ## Hub: talking to Solo
 
@@ -181,7 +192,9 @@ stateDiagram-v2
     [*] --> Accepted: TCP connect on 5555
     Accepted --> Streaming: valid ClientHello
     Accepted --> Closed: no hello in 10 s
-    Accepted --> Closed: wrong first frame or version
+    Accepted --> Closed: wrong first frame
+    Accepted --> Refused: wrong protocol version
+    Refused --> Closed: explanation written
     Accepted --> Closed: frame over 1 MiB
     Streaming --> Closed: peer closed or socket error
     Streaming --> Closed: frame over 1 MiB
@@ -189,12 +202,57 @@ stateDiagram-v2
 ```
 
 - **Handshake:** the first frame must be a `ClientHello` with a matching protocol version.
-- **Replay:** after the handshake the client gets a `ServerHello`, then the latest `GnssFix` and `TrafficSnapshot`.
-- **Back-pressure:** each client has a queue of at most 8 whole frames.
-  - A slow client loses its *oldest* unsent frames.
-  - It never stalls the other clients, and memory stays bounded.
-- **Debug mirror:** port 5556 sends the same `Envelope`s as newline-delimited JSON and ignores anything it receives.
+  - On a mismatch Dolo sends a `ServerHello` carrying only its own `protocol_version`, then closes, so the app can say why.
+- **Subscriptions:** the hello's stream list is negotiated once and kept per client as a map of stream to granted version.
+  The hub only builds and sends what some client was granted.
+- **Replay:** after the handshake the client gets a `ServerHello`, then the latest value of each granted `Latest` stream.
+- **Back-pressure:** each client has its own `OutQueue` with limits *per stream*, so one busy stream cannot starve another.
+  - `Latest` streams: a newer frame replaces an unsent older one.
+  - `Queued` streams: a backlog of at most 8 frames, oldest dropped first.
+  - A frame already partly written is never dropped, and a global cap of 512 frames is a final safety net.
+  - A slow client never stalls the other clients, and memory stays bounded.
+- **Debug mirror:** port 5556 sends every stream as newline-delimited JSON (newest version) and ignores anything it receives.
 - **PPS:** `pps_locked` in `ServerHello` is always `false`, because Dolo does not discipline the clock from PPS.
+
+## Streams
+
+The hub knows nothing about any particular stream. A stream is a name, the versions it can produce, and a function that
+builds its message. How they fit together (contract: [`../docs/streams.md`](../docs/streams.md)):
+
+```mermaid
+flowchart LR
+    DEF["app/streams.cpp<br/>defineAll()"] -- "name, versions, description" --> REG["Hub's StreamRegistry"]
+    PROD["producer<br/>(GNSS receiver, timers)"] -- "publish(name, encoder)" --> HUB["Hub"]
+    HUB -- "encoder(version), once per version in use" --> MSG["protobuf message"]
+    MSG -- "StreamData frame" --> Q1["client A queue (v1)"]
+    MSG -- "StreamData frame" --> Q2["client B queue (v2)"]
+    MSG -- "JSON line" --> Q3["debug viewer"]
+```
+
+- **Define:** `Hub::defineStream({name, description, versions, delivery})`. Bad names, bad version lists and duplicates throw.
+- **Publish:** `Hub::publish(name, encoder)`, where the encoder is `version -> message` (or `nullptr` for a version the
+  stream lacks). It is called at most once per version that some client was granted, however many clients there are.
+- **`onlyVersion(1, message)`** is the shortcut for a stream with one version.
+- **Delivery:** `Latest` (state; newest wins, replayed to new clients) or `Queued` (events; bounded backlog, not replayed).
+- **Negotiation** (`negotiate()` in `server/streams.cpp`) is a pure function of the registry and the client's request, so it
+  is unit-tested without any sockets.
+
+### The streams Dolo offers today
+
+| Stream | Version | Message | Producer | Rate |
+|---|---|---|---|---|
+| `gnss` | 1 | `GnssFix` | the GNSS receiver's `onFix` | each GNSS update; only offered when GNSS is enabled |
+| `traffic` | 1 | `TrafficSnapshot` | a timer, from the `AircraftStore` | `traffic_hz` |
+| `status` | 1 | `DoloStatus` | a timer | 1 Hz |
+
+### Adding one
+
+1. Add `proto/solodolo/v1/streams/<name>.proto`.
+2. Add a `defineStream` line to `app/streams.cpp` (`defineAll`) and a `publish...` function.
+3. Call that function where the data is produced.
+4. Add a test (see `tests/app/streams_test.cpp`).
+
+Nothing in `server/`, the envelope, the handshake, or Solo has to change.
 
 ## Traffic
 
@@ -421,10 +479,14 @@ fix_unix_ms:   several seconds old                              about 0.5 s behi
 - `tests/` mirrors `src/` and builds into one `dolo_tests` binary using GoogleTest (`libgtest-dev`).
 - Each `TEST()` is also its own `ctest` entry.
 - The GNSS receiver tests use data captured from the real hardware (`tests/gnss/fixtures.hpp`).
+- Hub tests run a real hub against a blocking test client (`tests/server/wire.hpp`) over real sockets:
+  - they listen on **OS-chosen ports**, so they never collide with each other, with `ctest -j`, or with the installed service
+    (fixed ports can land in the range Linux hands out to outgoing connections)
+  - the client runs on its own thread, and a guard always stops the hub's loop and a 20 s timeout ends a hung test
 
 | Folder | Covers |
 |---|---|
 | `tests/adsb/` | geometry, SBS parsing, aircraft snapshots |
-| `tests/app/` | config loading and validation |
+| `tests/app/` | config loading and validation; the production streams (names, versions, and that each reaches a client as its own message type) |
 | `tests/gnss/` | NMEA, UBX and stream-splitter codecs (`protocol_test.cpp`); the gpsd, GT-U7 and MAX-M8Q receivers over NMEA and UBX (`receivers_test.cpp`) |
-| `tests/server/` | framing, and a hub integration test over real sockets |
+| `tests/server/` | framing; stream names, the registry and version negotiation (`streams_test.cpp`); the per-client queue's fairness rules (`outqueue_test.cpp`); and hub integration (`server_test.cpp`): per-client version grants, replay, refusing bad handshakes, 300 streams, the JSON mirror |

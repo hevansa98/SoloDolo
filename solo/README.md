@@ -61,4 +61,16 @@ Anything that speaks the protocol on port 5555 works, for example a small local 
 | `Views/TrafficMap.swift`, `GPSStatusPanel.swift`, `TrafficPanel.swift` | The three dashboard tiles |
 | `Views/ConnectionIndicator.swift`, `StatusDot.swift`, `ValidatedFieldStyle.swift` | Shared UI pieces |
 
-`Generated/solodolo.pb.swift` is generated from `../proto/solodolo/v1/solodolo.proto` by `../scripts/generate-proto.sh`. Don't edit it by hand.
+`Generated/*.pb.swift` is generated from `../proto/solodolo/v1/solodolo.proto` and `../proto/solodolo/v1/streams/*.proto` by `../scripts/generate-proto.sh`. Don't edit it by hand. After a stream's `.proto` changes (or a new one is added), run the script again; the Xcode project picks up new files in `Generated/` automatically.
+
+## Streams
+
+Dolo's data arrives as named, versioned streams, and Solo only receives the ones it asks for.
+
+- `Networking/StreamHandlers.swift` is the table of stream versions this build can decode. The `ClientHello` is generated from it.
+- `BridgeConnection.makeStreamHandlers()` registers them (`gnss` v1, `traffic` v1).
+- **To use a new Dolo stream:** run `generate-proto.sh`, then add one `StreamHandler` there. Nothing else changes.
+- Streams or versions this build does not know are ignored, so a newer Dolo never breaks it.
+- A stream Dolo did not grant (an older Dolo, or one with that stream disabled) is listed in `BridgeConnection.missingStreams`.
+
+Details and rules: [`../docs/streams.md`](../docs/streams.md).

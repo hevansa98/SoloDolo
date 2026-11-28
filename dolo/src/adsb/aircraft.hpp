@@ -6,7 +6,7 @@
 
 #include "adsb/sbs.hpp"
 #include "core/ownship.hpp"
-#include "solodolo.pb.h"
+#include "streams/traffic.pb.h"
 
 namespace dolo {
 

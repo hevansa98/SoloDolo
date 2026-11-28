@@ -10,6 +10,7 @@
 #include "adsb/aircraft.hpp"
 #include "core/clock.hpp"
 #include "app/config.hpp"
+#include "app/streams.hpp"
 #include "core/event_loop.hpp"
 #include "gnss/factory.hpp"
 #include "server/hub.hpp"
@@ -67,10 +68,8 @@ int main(int argc, char** argv) {
         dolo::EventLoop loop;
         dolo::AircraftStore store(cfg.pruneAfterS);
 
-        using solodolo::v1::Capability;
-        std::vector<Capability> caps = {solodolo::v1::CAPABILITY_TRAFFIC};
-        if (cfg.gnssEnabled) caps.push_back(solodolo::v1::CAPABILITY_GNSS);
-        dolo::Hub hub(loop, caps);
+        dolo::Hub hub(loop);
+        dolo::streams::defineAll(hub, cfg.gnssEnabled);
         hub.listen(cfg.listenHost, cfg.port);
         if (cfg.debugPort) hub.listenDebug(cfg.listenHost, *cfg.debugPort);
 
@@ -83,11 +82,7 @@ int main(int argc, char** argv) {
         std::unique_ptr<dolo::GnssReceiver> gnss;
         if (cfg.gnssEnabled) {
             gnss = dolo::makeGnssReceiver(cfg.gnss, loop);
-            gnss->onFix = [&](const dolo::GnssState& state) {
-                auto env = dolo::makeEnvelope();
-                *env.mutable_gnss() = state.toProto();
-                hub.broadcast(env);
-            };
+            gnss->onFix = [&](const dolo::GnssState& state) { dolo::streams::publishGnss(hub, state); };
             LOG_INFO("GNSS receiver: %s", gnss->model().c_str());
             gnss->start();
         } else {
@@ -97,9 +92,18 @@ int main(int argc, char** argv) {
         loop.every(1.0 / cfg.trafficHz, [&] {
             std::optional<dolo::Ownship> own = gnss ? gnss->state().ownship() : std::nullopt;
             if (!own && cfg.fallbackLat) own = dolo::Ownship{*cfg.fallbackLat, *cfg.fallbackLon, std::nullopt};
-            auto env = dolo::makeEnvelope();
-            *env.mutable_traffic() = store.snapshot(own, dolo::monotonicS());
-            hub.broadcast(env);
+            dolo::streams::publishTraffic(hub, store.snapshot(own, dolo::monotonicS()));
+        });
+
+        const double startedAt = dolo::monotonicS();
+        loop.every(1.0, [&] {
+            solodolo::v1::DoloStatus status;
+            status.set_uptime_s(static_cast<uint32_t>(dolo::monotonicS() - startedAt));
+            status.set_aircraft_tracked(static_cast<uint32_t>(store.size()));
+            status.set_clients(static_cast<uint32_t>(hub.clientCount()));
+            status.set_adsb_connected(sbs.connected());
+            if (gnss) status.set_gnss_receiver(gnss->model());
+            dolo::streams::publishStatus(hub, std::move(status));
         });
 
         LOG_INFO("Dolo %s listening on %s:%d (debug %s)", DOLO_VERSION, cfg.listenHost.c_str(), cfg.port,

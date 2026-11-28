@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package solodolo.v1;
+
+option swift_prefix = "SD";
+
+// Stream "gnss", version 1: ownship position and GNSS health, sent on every GNSS update.
+
+message GnssFix {
+  FixMode fix_mode   = 1;
+  uint64  fix_unix_ms = 2;          // GPS time of fix
+  double  latitude_deg  = 3;
+  double  longitude_deg = 4;
+  optional float altitude_msl_m = 5; // absent without a 3D fix
+  optional float ground_speed_kt = 6;
+  optional float track_true_deg  = 7;
+  optional float climb_fpm       = 8;
+  uint32  satellites_used    = 9;
+  uint32  satellites_visible = 10;
+  optional float hdop = 11;
+  optional float vdop = 12;
+  optional float horizontal_error_m = 13;  // gpsd eph
+}
+
+enum FixMode {
+  FIX_MODE_UNSPECIFIED = 0;
+  FIX_MODE_NO_FIX      = 1;
+  FIX_MODE_2D          = 2;
+  FIX_MODE_3D          = 3;
+}

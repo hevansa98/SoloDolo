@@ -44,6 +44,14 @@ void setNonBlocking(int fd) {
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) throw std::runtime_error("fcntl O_NONBLOCK failed");
 }
 
+int boundPort(int fd) {
+    sockaddr_storage addr{};
+    socklen_t len = sizeof addr;
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) < 0) return -1;
+    if (addr.ss_family == AF_INET6) return ntohs(reinterpret_cast<sockaddr_in6*>(&addr)->sin6_port);
+    return ntohs(reinterpret_cast<sockaddr_in*>(&addr)->sin_port);
+}
+
 int listenTcp(const std::string& host, int port) {
     std::string err;
     const AddrInfo ai = resolve(host, port, true, err);

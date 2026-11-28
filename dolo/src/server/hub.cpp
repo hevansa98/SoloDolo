@@ -12,15 +12,14 @@
 #include <google/protobuf/util/json_util.h>
 
 #include "core/clock.hpp"
-#include "server/framing.hpp"
 #include "core/log.hpp"
 #include "io/net.hpp"
+#include "server/framing.hpp"
 
 namespace dolo {
 namespace pb = solodolo::v1;
 namespace {
 
-constexpr size_t kQueueDepth = 8;
 constexpr double kHelloTimeoutS = 10.0;
 
 }  // namespace
@@ -31,8 +30,49 @@ pb::Envelope makeEnvelope() {
     return env;
 }
 
-Hub::Hub(EventLoop& loop, std::vector<pb::Capability> capabilities)
-    : loop_(loop), capabilities_(std::move(capabilities)) {
+// One published value. Each form it can take (a StreamData frame per schema version, the debug JSON line) is built
+// the first time a client needs it and reused for every other client.
+struct Hub::Outgoing {
+    const StreamDefinition& def;
+    const StreamEncoder& encoder;
+    std::map<uint32_t, std::string> frames;  // StreamData frame by version; empty if the stream has no such version
+    std::string jsonLine;
+    bool jsonBuilt = false;
+
+    const std::string& frame(uint32_t version) {
+        const auto it = frames.find(version);
+        if (it != frames.end()) return it->second;
+        std::string& out = frames[version];
+        if (const auto msg = encoder(version)) {
+            pb::Envelope env = makeEnvelope();
+            pb::StreamData* data = env.mutable_stream();
+            data->set_stream(def.name);
+            data->set_version(version);
+            data->set_payload(msg->SerializeAsString());
+            out = Hub::toFrame(env);
+        }
+        return out;
+    }
+
+    // {"sentUnixMs":"...","stream":"gnss","version":1,"data":{...}} for the newest version Dolo can produce.
+    const std::string& json() {
+        if (jsonBuilt) return jsonLine;
+        jsonBuilt = true;
+        const uint32_t version = def.versions.back();
+        if (const auto msg = encoder(version)) {
+            google::protobuf::util::JsonPrintOptions opts;
+            opts.add_whitespace = false;
+            std::string data;
+            if (google::protobuf::util::MessageToJsonString(*msg, &data, opts).ok()) {
+                jsonLine = "{\"sentUnixMs\":\"" + std::to_string(unixMs()) + "\",\"stream\":\"" + def.name +
+                           "\",\"version\":" + std::to_string(version) + ",\"data\":" + data + "}\n";
+            }
+        }
+        return jsonLine;
+    }
+};
+
+Hub::Hub(EventLoop& loop) : loop_(loop) {
     // Clients that connect but never send ClientHello are dropped.
     sweepTimer_ = loop_.every(1.0, [this] {
         const double now = monotonicS();
@@ -59,16 +99,31 @@ Hub::~Hub() {
     }
 }
 
-void Hub::listen(const std::string& host, int port) {
+int Hub::listen(const std::string& host, int port) {
     const int fd = listenTcp(host, port);
     listenFds_.push_back(fd);
     loop_.add(fd, EPOLLIN, [this, fd](uint32_t) { accept(fd, false); });
+    return boundPort(fd);
 }
 
-void Hub::listenDebug(const std::string& host, int port) {
+int Hub::listenDebug(const std::string& host, int port) {
     const int fd = listenTcp(host, port);
     listenFds_.push_back(fd);
     loop_.add(fd, EPOLLIN, [this, fd](uint32_t) { accept(fd, true); });
+    return boundPort(fd);
+}
+
+void Hub::defineStream(StreamDefinition def) { streams_.add(std::move(def)); }
+
+void Hub::publish(const std::string& stream, StreamEncoder encoder) {
+    const StreamDefinition* def = streams_.find(stream);
+    if (!def) {
+        LOG_WARN("publish to undefined stream '%s' ignored", stream.c_str());
+        return;
+    }
+    if (def->delivery == Delivery::Latest) latest_[stream] = encoder;
+    Outgoing value{*def, encoder, {}, {}, false};
+    for (auto& [fd, c] : conns_) deliver(*c, value);
 }
 
 size_t Hub::clientCount() const {
@@ -92,7 +147,14 @@ void Hub::accept(int listenFd, bool debug) {
         loop_.add(fd, EPOLLIN, [this, fd](uint32_t ev) { onEvents(fd, ev); });
         if (debug) {
             LOG_INFO("debug viewer connected (fd %d)", fd);
-            queue(ref, toJsonLine(serverHello()));
+            queue(ref, "", Delivery::Latest, toJsonLine(serverHello(nullptr)));
+            ref.helloed = true;  // debug viewers need no handshake
+            for (const StreamDefinition& def : streams_.all()) {
+                const auto it = latest_.find(def.name);
+                if (it == latest_.end()) continue;
+                Outgoing value{def, it->second, {}, {}, false};
+                deliver(ref, value);
+            }
         }
     }
 }
@@ -148,78 +210,96 @@ bool Hub::readFrames(Conn& c) {
 }
 
 bool Hub::handleEnvelope(Conn& c, const pb::Envelope& env) {
+    if (c.closeWhenDrained) return true;  // refused; ignore whatever else arrives while the explanation is written
     if (!c.helloed) {
         if (env.payload_case() != pb::Envelope::kClientHello) {
             LOG_WARN("client fd %d: first frame was not ClientHello", c.fd);
             return false;
         }
-        if (env.client_hello().protocol_version() != kProtocolVersion) {
-            LOG_WARN("client fd %d: unsupported protocol version %u", c.fd, env.client_hello().protocol_version());
-            return false;
+        const pb::ClientHello& hello = env.client_hello();
+        if (hello.protocol_version() != kProtocolVersion) {
+            LOG_WARN("client fd %d: unsupported protocol version %u (this Dolo speaks %u)", c.fd, hello.protocol_version(),
+                     kProtocolVersion);
+            // Say which protocol Dolo speaks before hanging up, so the app can show a reason instead of a dropped link.
+            pb::Envelope refusal = makeEnvelope();
+            refusal.mutable_server_hello()->set_protocol_version(kProtocolVersion);
+            refusal.mutable_server_hello()->set_bridge_version(DOLO_VERSION);
+            c.closeWhenDrained = true;
+            queue(c, "", Delivery::Latest, toFrame(refusal));
+            return true;
         }
-        LOG_INFO("client fd %d connected (%s)", c.fd, env.client_hello().app_version().c_str());
-        queue(c, toFrame(serverHello()));
-        for (const auto& [kind, latest] : latest_) queue(c, toFrame(latest));
+        for (const pb::StreamGrant& g : negotiate(streams_, hello.streams())) c.subscribed[g.stream()] = g.version();
+        std::string granted;  // "gnss:1 traffic:1": which versions are in use, so old ones can be retired with confidence
+        for (const auto& [name, version] : c.subscribed) granted += (granted.empty() ? "" : " ") + name + ":" + std::to_string(version);
+        LOG_INFO("client fd %d connected (%s): granted %s (Dolo offers %zu streams)", c.fd, hello.app_version().c_str(),
+                 granted.empty() ? "nothing" : granted.c_str(), streams_.all().size());
+        queue(c, "", Delivery::Latest, toFrame(serverHello(&c)));
         c.helloed = true;
+        // Replay the newest value of each granted stream, so a new client has data immediately.
+        for (const StreamDefinition& def : streams_.all()) {
+            const auto it = latest_.find(def.name);
+            if (it == latest_.end()) continue;
+            Outgoing value{def, it->second, {}, {}, false};
+            deliver(c, value);
+        }
         return true;
     }
     if (env.payload_case() == pb::Envelope::kPing) {
         pb::Envelope pong = makeEnvelope();
         pong.mutable_pong()->set_seq(env.ping().seq());
-        queue(c, toFrame(pong));
+        queue(c, "", Delivery::Latest, toFrame(pong));
     }
     return true;
 }
 
-pb::Envelope Hub::serverHello() const {
+pb::Envelope Hub::serverHello(const Conn* client) const {
     pb::Envelope env = makeEnvelope();
-    auto* h = env.mutable_server_hello();
+    pb::ServerHello* h = env.mutable_server_hello();
     h->set_protocol_version(kProtocolVersion);
     h->set_bridge_version(DOLO_VERSION);
-    for (const auto cap : capabilities_) h->add_capabilities(cap);
     h->set_pps_locked(false);  // no PPS discipline yet
+    for (const StreamDefinition& def : streams_.all()) {
+        pb::StreamInfo* info = h->add_streams();
+        info->set_stream(def.name);
+        info->set_description(def.description);
+        for (const uint32_t v : def.versions) info->add_versions(v);
+    }
+    if (client) {
+        for (const auto& [name, version] : client->subscribed) {
+            pb::StreamGrant* g = h->add_granted();
+            g->set_stream(name);
+            g->set_version(version);
+        }
+    }
     return env;
 }
 
-void Hub::broadcast(const pb::Envelope& env) {
-    latest_[env.payload_case()] = env;
-    std::string frame, json;
-    for (auto& [fd, c] : conns_) {
-        if (c->debug) {
-            if (json.empty()) json = toJsonLine(env);
-            queue(*c, json);
-        } else if (c->helloed) {
-            if (frame.empty()) frame = toFrame(env);
-            queue(*c, frame);
-        }
+void Hub::deliver(Conn& c, Outgoing& value) {
+    if (c.dead || !c.helloed) return;
+    if (c.debug) {
+        const std::string& line = value.json();
+        if (!line.empty()) queue(c, value.def.name, value.def.delivery, line);
+        return;
     }
+    const auto sub = c.subscribed.find(value.def.name);
+    if (sub == c.subscribed.end()) return;
+    const std::string& frame = value.frame(sub->second);
+    if (!frame.empty()) queue(c, value.def.name, value.def.delivery, frame);
 }
 
-void Hub::queue(Conn& c, std::string data) {
+void Hub::queue(Conn& c, const std::string& stream, Delivery delivery, std::string data) {
     if (c.dead) return;
-    // Never drop the frame being written (index 0 once partially sent).
-    while (c.out.size() >= kQueueDepth) {
-        if (c.out.size() > 1 || c.frontSent == 0) {
-            c.out.erase(c.frontSent == 0 ? c.out.begin() : c.out.begin() + 1);
-        } else {
-            return;
-        }
-    }
-    c.out.push_back(std::move(data));
+    c.out.push(stream, delivery, std::move(data));
     flush(c);
 }
 
 void Hub::flush(Conn& c) {
     const int fd = c.fd;
     while (!c.out.empty()) {
-        const std::string& front = c.out.front();
-        const ssize_t n = ::send(fd, front.data() + c.frontSent, front.size() - c.frontSent, MSG_NOSIGNAL);
+        const std::string_view pending = c.out.pending();
+        const ssize_t n = ::send(fd, pending.data(), pending.size(), MSG_NOSIGNAL);
         if (n > 0) {
-            c.frontSent += static_cast<size_t>(n);
-            if (c.frontSent == front.size()) {
-                c.out.pop_front();
-                c.frontSent = 0;
-            }
+            c.out.consumed(static_cast<size_t>(n));
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             loop_.modify(fd, EPOLLIN | EPOLLOUT);
             return;
@@ -231,6 +311,7 @@ void Hub::flush(Conn& c) {
         }
     }
     loop_.modify(fd, EPOLLIN);
+    if (c.closeWhenDrained) markDead(c);  // the explanation is on the wire
 }
 
 void Hub::markDead(Conn& c) {

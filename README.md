@@ -13,6 +13,7 @@ GNSS antenna → GNSS module (UBX/NMEA) ─┘        └─ :5556 JSON copy for
 ```
 
 For the design, wire protocol and state machines, see [`docs/architecture.md`](docs/architecture.md).
+For how data streams work and how to add one without rebuilding Solo, see [`docs/streams.md`](docs/streams.md).
 For install, run and configuration instructions, see [`dolo/README.md`](dolo/README.md) (Pi; internals in
 [`dolo/ARCHITECTURE.md`](dolo/ARCHITECTURE.md)) and [`solo/README.md`](solo/README.md) (iPad).
 
@@ -22,21 +23,28 @@ For install, run and configuration instructions, see [`dolo/README.md`](dolo/REA
 |---|---|
 | `dolo/` | Pi bridge (C++20). Build files, sources, tests, `deploy/` scripts |
 | `solo/` | iPad app sources (Xcode target `SoloDolo`) |
-| `proto/` | `solodolo.proto`, the wire contract shared by both halves |
+| `proto/` | `solodolo.proto` (transport and handshake) and `streams/*.proto` (one file per data stream): the wire contract shared by both halves |
 | `scripts/` | `generate-proto.sh` regenerates Solo's Swift protobuf code |
-| `docs/` | Architecture document |
+| `docs/` | `architecture.md` (the whole system) and `streams.md` (how streams and their versions work) |
 | `SoloDolo.xcodeproj` | Xcode project for Solo |
 
 ## External interfaces
 
 ### Wire protocol (Dolo ↔ Solo)
 
-The only interface between the two halves of the system, defined by [`proto/solodolo/v1/solodolo.proto`](proto/solodolo/v1/solodolo.proto):
+The only interface between the two halves of the system, defined by [`proto/solodolo/v1/solodolo.proto`](proto/solodolo/v1/solodolo.proto) (transport and handshake) and one file per stream under [`proto/solodolo/v1/streams/`](proto/solodolo/v1/streams/):
 
 | Port | Protocol | Purpose |
 |---|---|---|
-| **5555** | Protobuf, length-prefixed `Envelope` frames | Handshake (`ClientHello`/`ServerHello`), `GnssFix`, `TrafficSnapshot`, `Ping`/`Pong` keepalive |
-| **5556** | NDJSON (same `Envelope`s, JSON-mapped), read-only | Debugging mirror, e.g. `nc <pi-address> 5556`; disable with `server.debug_port: null` |
+| **5555** | Protobuf, length-prefixed `Envelope` frames | Handshake (`ClientHello`/`ServerHello`), `Ping`/`Pong` keepalive, and the data streams (`gnss`, `traffic`, `status`) inside `StreamData` |
+| **5556** | NDJSON, read-only | Every stream as readable JSON, e.g. `nc <pi-address> 5556`; disable with `server.debug_port: null` |
+
+- **Streams are named and versioned at runtime.** Solo asks for the streams and versions it can decode; Dolo grants the highest common version and sends only those.
+- So Dolo can gain streams, and Solo can move between Dolo builds, without rebuilding Solo. Details: [`docs/streams.md`](docs/streams.md).
+- **The protocol number is currently 2.** A Dolo and a Solo with different numbers refuse each other, and Solo says why
+  ("Dolo speaks protocol v2, Solo speaks v1"). The number changes only for a rare, breaking change to the handshake itself.
+  Then update both together: rebuild Solo first (run `scripts/generate-proto.sh` before building), then reinstall Dolo.
+  New streams and new stream versions never need that.
 
 Dolo also advertises itself over mDNS as `_solodolo._tcp` (via avahi); Solo does not yet use this for discovery and connects to a typed host/port instead.
 Full message schema, framing and state machines are in [`docs/architecture.md`](docs/architecture.md#5-wire-protocol).

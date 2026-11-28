@@ -37,7 +37,7 @@ print_status() {
     done
     if command -v nc >/dev/null && listening 5556; then
         local gnss
-        gnss="$(timeout 3 nc localhost 5556 2>/dev/null | grep -m1 '"gnss"' || true)"
+        gnss="$(timeout 3 nc localhost 5556 2>/dev/null | grep -m1 -e '"stream":"gnss","version":' -e '"gnss":{' || true)"  # new mirror format, then the pre-streams one
         printf '%-24s %s\n' "gnss" "${gnss:-no GNSS report}"
         if [[ -z "$gnss" ]] && grep -qs '^  enabled: true' /etc/dolo/dolo.yaml; then
             echo "  GNSS is enabled but silent. Check: the module is wired to GPIO14/15, the UART is enabled"

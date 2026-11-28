@@ -5,8 +5,9 @@
 //  Author: photon
 //
 //  Owns the TCP connection to Dolo (the Raspberry Pi bridge): sends the
-//  ClientHello handshake, decodes Envelope frames, keeps the link alive
-//  with Ping/Pong, and publishes connection status, GPS, and traffic.
+//  ClientHello handshake (naming the streams this build can decode), decodes
+//  Envelope frames, keeps the link alive with Ping/Pong, and publishes
+//  connection status, GPS, and traffic.
 //
 
 import CoreLocation
@@ -28,8 +29,9 @@ enum ConnectionStatus: Equatable {
 /// Owns the TCP connection to the SoloDolo bridge and publishes what it streams.
 @Observable
 final class BridgeConnection {
-    /// Must match Dolo's kProtocolVersion; Dolo closes the connection otherwise.
-    static let protocolVersion: UInt32 = 1
+    /// Must match Dolo's kProtocolVersion; Dolo closes the connection otherwise. Changes only when the handshake or
+    /// envelope itself changes incompatibly. Adding or changing a *stream* never touches it (see docs/streams.md).
+    static let protocolVersion: UInt32 = 2
     private static let pingInterval: Duration = .seconds(5)
     private static let pongTimeout: Duration = .seconds(10)
 
@@ -39,9 +41,14 @@ final class BridgeConnection {
     /// Most recent GPS position. Kept when the fix or the connection is lost.
     private(set) var lastKnownPosition: CLLocationCoordinate2D?
     private(set) var bridgeVersion: String?
+    /// What Dolo granted this connection, e.g. ["gnss": 1, "traffic": 1]: stream name to the version it will send.
+    private(set) var grantedStreams: [String: UInt32] = [:]
+    /// Streams this build can decode that Dolo did not grant: an older Dolo, or one without that stream.
+    private(set) var missingStreams: [String] = []
 
     @ObservationIgnored private var connection: NWConnection?
     @ObservationIgnored private var decoder = FrameDecoder()
+    @ObservationIgnored private var streamHandlers = StreamHandlers([])
     @ObservationIgnored private var keepaliveTask: Task<Void, Never>?
     @ObservationIgnored private var pingSeq: UInt32 = 0
     @ObservationIgnored private var lastPong = ContinuousClock.now
@@ -50,6 +57,7 @@ final class BridgeConnection {
     /// Cancels any existing connection and starts a new one.
     func connect(host: String, port: NWEndpoint.Port) {
         stop()
+        streamHandlers = makeStreamHandlers()
 
         let newConnection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
         connection = newConnection
@@ -102,6 +110,8 @@ final class BridgeConnection {
         gps = GPSStatus()
         traffic = nil
         bridgeVersion = nil
+        grantedStreams = [:]
+        missingStreams = []
     }
 
     private func fail(_ context: String, reason: String) {
@@ -154,22 +164,55 @@ final class BridgeConnection {
                 fail("Unsupported protocol", reason: "Dolo speaks protocol v\(hello.protocolVersion), Solo speaks v\(Self.protocolVersion)")
                 return
             }
-            logger.info("ServerHello from Dolo \(hello.bridgeVersion)")
             bridgeVersion = hello.bridgeVersion
+            grantedStreams = Dictionary(hello.granted.map { ($0.stream, $0.version) }, uniquingKeysWith: { first, _ in first })
+            let wanted = Set(streamHandlers.requests.map { $0.stream })
+            missingStreams = wanted.subtracting(grantedStreams.keys).sorted()
+            logger.info("ServerHello from Dolo \(hello.bridgeVersion): offers \(hello.streams.count) streams, granted \(self.grantedStreams.count)")
+            if !missingStreams.isEmpty {
+                logger.notice("Dolo did not grant: \(self.missingStreams.joined(separator: ", "))")
+            }
             gps.ppsLocked = hello.ppsLocked
             status = .connected
             startKeepalive()
-        case .gnss(let fix):
-            gps.update(from: fix)
-            if let position = gps.coordinate { lastKnownPosition = position }
-        case .traffic(let snapshot):
-            traffic = snapshot
+        case .stream(let data):
+            handleStream(data)
         case .pong:
             lastPong = .now
         case .clientHello, .ping, nil:
             // Client-to-server messages, or a payload this build doesn't know about yet
             break
         }
+    }
+
+    // MARK: - Streams
+
+    /// The stream versions this build can decode. To consume a new Dolo stream, add a line here.
+    private func makeStreamHandlers() -> StreamHandlers {
+        StreamHandlers([
+            StreamHandler(stream: "gnss", version: 1) { [weak self] payload in
+                try self?.applyFix(SDGnssFix(serializedBytes: payload))
+            },
+            StreamHandler(stream: "traffic", version: 1) { [weak self] payload in
+                self?.traffic = try SDTrafficSnapshot(serializedBytes: payload)
+            },
+        ])
+    }
+
+    private func handleStream(_ data: SDStreamData) {
+        // A stream or version this build doesn't know: ignore it. It must never disturb the streams we do understand.
+        guard let handler = streamHandlers.handler(stream: data.stream, version: data.version) else { return }
+        do {
+            try handler.apply(data.payload)
+        } catch {
+            // One bad message is dropped; the other streams (and the connection) carry on.
+            logger.error("Bad \(data.stream) v\(data.version) message from Dolo: \(error.localizedDescription)")
+        }
+    }
+
+    private func applyFix(_ fix: SDGnssFix) {
+        gps.update(from: fix)
+        if let position = gps.coordinate { lastKnownPosition = position }
     }
 
     // MARK: - Sending
@@ -199,6 +242,13 @@ final class BridgeConnection {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         hello.appVersion = "\(version) (\(build))"
+        // Ask only for what this build can decode, with every version it knows; Dolo grants the highest in common.
+        hello.streams = streamHandlers.requests.map { request in
+            var streamRequest = SDStreamRequest()
+            streamRequest.stream = request.stream
+            streamRequest.versions = request.versions
+            return streamRequest
+        }
         return hello
     }
 

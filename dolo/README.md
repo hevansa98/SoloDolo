@@ -4,7 +4,8 @@ The Raspberry Pi half of SoloDolo (C++20).
 
 - Reads aircraft from `dump1090-mutability` (NooElec RTL-SDR).
 - Reads the receiver's own position from a GNSS module (MAX-M8Q or GT-U7 on the Pi's UART) or from gpsd.
-- Streams both to the **Solo** iPad app over TCP.
+- Streams both to the **Solo** iPad app over TCP, as named, versioned **streams** (`gnss`, `traffic`, `status`).
+  New streams can be added without changing the protocol or rebuilding Solo: [`../docs/streams.md`](../docs/streams.md).
 
 How it is put together: [`ARCHITECTURE.md`](ARCHITECTURE.md). The whole system: [`../docs/architecture.md`](../docs/architecture.md).
 
@@ -116,6 +117,9 @@ For the two serial receivers:
 | First GNSS reports after a restart are a few seconds old | the module's output queue is draining | normal; settles to about 0.5 s behind real time |
 | No aircraft | dump1090 is not running, or the SDR is busy | `./deploy/start.sh status`; `journalctl -u dump1090-mutability -n 20` |
 | Solo shows nothing after Dolo restarted | Solo does not reconnect by itself yet | tap **Connect** in Solo |
+| Solo says "Dolo speaks protocol v2, Solo speaks v1" (or the reverse) | the Dolo and Solo builds use different wire protocols | rebuild or reinstall whichever is older; see [`../docs/streams.md`](../docs/streams.md#refusing-a-mismatched-protocol) |
+| Solo connects, but one panel stays empty ("no data") | Dolo did not grant that stream: it is disabled (GNSS), or this Dolo lacks it | `nc localhost 5556`: the first line lists the streams this Dolo offers |
+| Which streams and versions is a Solo using? | | `journalctl -u dolo`: each connect logs `granted gnss:1 traffic:1` |
 | PPS shows "Unlocked" in Solo | expected: Dolo never reports PPS lock | nothing to fix |
 
 ## Build and run by hand
@@ -137,6 +141,9 @@ For development, without systemd:
    ./build/dolo_tests --gtest_filter='Ubx.*'   # just some
    (cd build && ctest --output-on-failure)     # the same, one ctest entry per test
    ```
+
+   - The hub tests listen on ports the OS picks, so they are safe to run while the installed service is running,
+     and `ctest -j` can run them in parallel.
 
 3. Start dump1090 and wait until its port is open:
 
@@ -171,8 +178,8 @@ For development, without systemd:
 | `src/io/` | sockets and the serial port |
 | `src/adsb/` | SBS parser, aircraft store, range/bearing |
 | `src/gnss/` | GNSS receivers (one class per hardware model) |
-| `src/server/` | the hub that talks to Solo, and framing |
-| `src/app/` | `main.cpp` and the config loader |
+| `src/server/` | the hub that talks to Solo, stream definitions and negotiation, the per-client send queue, framing |
+| `src/app/` | `main.cpp`, the config loader, and `streams.*` (the streams Dolo offers: add new ones here) |
 | `tests/` | GoogleTest tests, mirroring `src/` |
 | `config/dolo.yaml` | every option with its default |
 | `deploy/` | `install.sh`, `start.sh`, systemd unit, avahi record |
@@ -180,7 +187,8 @@ For development, without systemd:
 
 - Dependencies point one way: `core` ← `io` ← `adsb` / `gnss` / `server` ← `app`. Details in [`ARCHITECTURE.md`](ARCHITECTURE.md#components).
 - `dolo/` is self-contained: it never reads anything from `solo/` (the iOS app).
-- The only shared file is `../proto/solodolo/v1/solodolo.proto`. CMake generates the C++ from it, and nothing generated is committed.
+- The only shared files are `../proto/solodolo/v1/solodolo.proto` (transport and handshake) and `../proto/solodolo/v1/streams/*.proto` (one per stream).
+  CMake generates the C++ from them, picks up a new stream's file automatically, and nothing generated is committed.
 
 ## Adding a GNSS receiver
 
@@ -194,9 +202,29 @@ Each hardware model is its own class behind `GnssReceiver`, so swapping parts ne
 4. Add a `TEST` next to the `MaxM8qReceiver` ones in `tests/gnss/receivers_test.cpp` that feeds real captured
    sentences or frames through `feed()` / `feedBytes()`.
 
+## Adding a data stream
+
+A new stream needs no change to the hub, the protocol, or Solo (only add a line to Solo if it should *use* the stream):
+
+1. Add `proto/solodolo/v1/streams/<name>.proto` with the payload message.
+2. In `src/app/streams.cpp`, add a `defineStream` line to `defineAll()` and a `publish...` function.
+3. Call that function where the data is produced (`src/app/main.cpp`).
+4. Add a test like the ones in `tests/app/streams_test.cpp`.
+
+The `status` stream was added exactly this way. Naming rules, versioning, and how to make a breaking change as a new
+version served alongside the old one: [`../docs/streams.md`](../docs/streams.md).
+
 ## Status
 
 - **Verified end to end on this Pi:** NooElec NESDR SMArt → dump1090-mutability → Dolo, about 47 aircraft with range and bearing on `:5556`.
 - **GNSS:** the NMEA and UBX paths are tested against data captured from a live GT-U7 and MAX-M8Q (3D fix on both).
   The gpsd path is tested against canned messages only.
-- **Not yet tested against the Solo app.**
+- **Streams:** negotiation, replay, per-stream queues and the protocol refusal are covered by tests, and checked against live dump1090 data on alternate ports.
+- **Not yet tested against the Solo app.** Solo must be updated for protocol 2 first (below).
+
+### Deploying protocol 2
+
+- This Dolo speaks protocol 2; a Solo built before streams speaks protocol 1, and the two refuse each other.
+- So update both together: build and install the new Solo (it regenerates its protobuf code first), then run
+  `./deploy/install.sh` (or `start.sh restart` after a build) on the Pi.
+- Until then, the installed Dolo keeps working with the Solo you have now.

@@ -14,6 +14,9 @@ void setNonBlocking(int fd);
 /// Creates a non-blocking listening socket. Throws std::runtime_error on failure.
 int listenTcp(const std::string& host, int port);
 
+/// The local port a socket is bound to. With listenTcp(host, 0) this is the port the OS picked.
+int boundPort(int fd);
+
 /// Connects to host:port, delivers newline-terminated lines, and reconnects forever after drops.
 class TcpClient {
 public:
@@ -26,6 +29,7 @@ public:
     std::function<void(std::string_view line)> onLine;
 
     void start() { connectNow(); }
+    bool connected() const { return connected_; }
     void send(std::string_view data);  // dropped if not connected
 
 private:
