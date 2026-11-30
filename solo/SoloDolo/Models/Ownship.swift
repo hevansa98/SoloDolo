@@ -17,15 +17,19 @@ struct Ownship {
     let coordinate: CLLocationCoordinate2D
     /// `false` when the fix is lost and `coordinate` is the last known position.
     let isCurrent: Bool
+    /// HDOP quality of the current fix; `.unknown` for a last known position, since it's stale.
+    let quality: SignalQuality
 
     /// The current fix if there is one, else the last known position, else `nil`.
     init?(gps: GPSStatus, lastKnown: CLLocationCoordinate2D?) {
         if let fix = gps.coordinate {
             coordinate = fix
             isCurrent = true
+            quality = gps.hdopQuality
         } else if let lastKnown {
             coordinate = lastKnown
             isCurrent = false
+            quality = .unknown
         } else {
             return nil
         }

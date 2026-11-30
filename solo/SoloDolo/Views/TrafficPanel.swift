@@ -25,12 +25,7 @@ struct TrafficPanel: View {
                     .foregroundStyle(.secondary)
             }
 
-            if aircraft.isEmpty {
-                Text("No aircraft with a position yet")
-                    .foregroundStyle(.secondary)
-            } else {
-                table
-            }
+            table
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -63,9 +58,20 @@ struct TrafficPanel: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityText(plane))
             }
+
+            // Pad with empty rows so the table always shows at least `minimumRows`
+            ForEach(aircraft.count..<max(aircraft.count, Self.minimumRows), id: \.self) { _ in
+                GridRow {
+                    ForEach(Self.columns, id: \.self) { _ in Text("—") }
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            }
         }
         .font(.subheadline)
     }
+
+    private static let minimumRows = 5
 
     private static let columns = ["Callsign", "Distance", "Bearing", "Altitude", "Speed", "Track", "Squawk"]
 

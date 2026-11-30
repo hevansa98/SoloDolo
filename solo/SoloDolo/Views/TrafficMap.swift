@@ -4,9 +4,9 @@
 //
 //  Author: photon
 //
-//  Dashboard map: ownship (blue = current GPS fix, orange = last known
-//  position; hidden until Dolo reports one) and every ADS-B aircraft with a
-//  position, drawn pointing along its track.
+//  Dashboard map: ownship (colored by HDOP quality like the GPS panel, gray
+//  for a last known position; hidden until Dolo reports one) and every ADS-B
+//  aircraft with a position, drawn pointing along its track.
 //
 
 import SwiftUI
@@ -15,27 +15,39 @@ import MapKit
 struct TrafficMap: View {
     let aircraft: [NearbyAircraft]
     let ownship: Ownship?
+    /// Traffic filter radius, drawn as a circle around ownship.
+    let radiusMeters: Double
     @State private var camera: MapCameraPosition
 
-    init(aircraft: [NearbyAircraft], ownship: Ownship?) {
+    init(aircraft: [NearbyAircraft], ownship: Ownship?, radiusMeters: Double) {
         self.aircraft = aircraft
         self.ownship = ownship
-        _camera = State(initialValue: Self.region(around: ownship?.coordinate ?? Ownship.defaultMapCenter))
+        self.radiusMeters = radiusMeters
+        _camera = State(initialValue: Self.region(around: ownship?.coordinate ?? Ownship.defaultMapCenter,
+                                                  radiusMeters: radiusMeters))
     }
 
-    /// Roughly 30 nm across, so local traffic around ownship is visible at a glance.
-    private static let spanMeters = 55_000.0
+    /// Frames the whole radius circle with a little margin around it.
+    private static func region(around center: CLLocationCoordinate2D, radiusMeters: Double) -> MapCameraPosition {
+        let span = radiusMeters * 2.2
+        return .region(MKCoordinateRegion(center: center, latitudinalMeters: span, longitudinalMeters: span))
+    }
 
-    private static func region(around center: CLLocationCoordinate2D) -> MapCameraPosition {
-        .region(MKCoordinateRegion(center: center, latitudinalMeters: spanMeters, longitudinalMeters: spanMeters))
+    private func recenter() {
+        guard let ownship else { return }
+        withAnimation { camera = Self.region(around: ownship.coordinate, radiusMeters: radiusMeters) }
     }
 
     var body: some View {
         Map(position: $camera) {
             if let ownship {
+                MapCircle(center: ownship.coordinate, radius: radiusMeters)
+                    .foregroundStyle(ownship.quality.color.opacity(0.08))
+                    .stroke(ownship.quality.color, lineWidth: 1.5)
+
                 Annotation(ownship.isCurrent ? "Ownship" : "Ownship (last known)", coordinate: ownship.coordinate) {
                     Circle()
-                        .fill(ownship.isCurrent ? .blue : .orange)
+                        .fill(ownship.quality.color)
                         .stroke(.white, lineWidth: 2)
                         .frame(width: 14, height: 14)
                         .shadow(radius: 1)
@@ -50,21 +62,17 @@ struct TrafficMap: View {
         }
         .mapStyle(.standard(pointsOfInterest: .excludingAll))
         .overlay(alignment: .topTrailing) {
-            Button("Recenter on Ownship", systemImage: "location.fill") {
-                guard let ownship else { return }
-                withAnimation { camera = Self.region(around: ownship.coordinate) }
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .disabled(ownship == nil)
-            .padding()
+            Button("Recenter on Ownship", systemImage: "location.fill", action: recenter)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .disabled(ownship == nil)
+                .padding()
         }
         // Jump to ownship when the first position arrives. Later fixes don't move the
         // camera, so panning around isn't undone every second.
-        .onChange(of: ownship == nil) {
-            guard let ownship else { return }
-            withAnimation { camera = Self.region(around: ownship.coordinate) }
-        }
+        .onChange(of: ownship == nil, recenter)
+        // Refit when the radius changes so the whole circle stays in view.
+        .onChange(of: radiusMeters, recenter)
     }
 }
 
@@ -85,6 +93,7 @@ private struct AircraftSymbol: View {
 
 #Preview {
     TrafficMap(aircraft: NearbyAircraft.all(in: .previewSample, from: Ownship.defaultMapCenter),
-               ownship: Ownship(gps: GPSStatus(), lastKnown: Ownship.defaultMapCenter))
+               ownship: Ownship(gps: GPSStatus(), lastKnown: Ownship.defaultMapCenter),
+               radiusMeters: 25 * 1852)
         .frame(width: 400, height: 400)
 }
