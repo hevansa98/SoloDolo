@@ -8,7 +8,7 @@ dashboard design. For the source file layout, see [`../docs/architecture.md#2-re
 
 ## Install
 
-1. Open `../SoloDolo.xcodeproj` in Xcode. The SwiftProtobuf package (1.40.x) resolves automatically on first open.
+1. Open `SoloDolo.xcodeproj` (in this folder) in Xcode. The SwiftProtobuf package (1.40.x) resolves automatically on first open.
 2. Select the **SoloDolo** target → **Signing & Capabilities**, and choose your development team.
 3. Connect the iPad, select it as the run destination, and press **⌘R**.
    The first time, trust the developer certificate on the iPad: **Settings → General → VPN & Device Management**.
@@ -45,6 +45,8 @@ If Dolo stops or the link drops, Solo shows a red "failed" status: immediately i
 Anything that speaks the protocol on port 5555 works, for example a small local stand-in server. In the Simulator, connect to `127.0.0.1`.
 
 ## Source map
+
+Paths are relative to `solo/SoloDolo/`.
 
 | File | Responsibility |
 |---|---|

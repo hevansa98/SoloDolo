@@ -16,7 +16,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		84FC3F5730A68BE900ED22D6 /* Exceptions for "solo" folder in "SoloDolo" target */ = {
+		84FC3F5730A68BE900ED22D6 /* Exceptions for "SoloDolo" folder in "SoloDolo" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
@@ -26,17 +26,17 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		84BEA80430A2C68C00100D1F /* solo */ = {
+		84BEA80430A2C68C00100D1F /* SoloDolo */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				84FC3F5730A68BE900ED22D6 /* Exceptions for "solo" folder in "SoloDolo" target */,
+				84FC3F5730A68BE900ED22D6 /* Exceptions for "SoloDolo" folder in "SoloDolo" target */,
 			);
-			path = solo;
+			path = SoloDolo;
 			sourceTree = "<group>";
 		};
-		84FC3F5430A68A5700ED22D6 /* docs */ = {
+		84FC3F5430A68A5700ED22D6 /* ../docs */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = docs;
+			path = ../docs;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -57,8 +57,8 @@
 		84BEA7F930A2C68C00100D1F = {
 			isa = PBXGroup;
 			children = (
-				84BEA80430A2C68C00100D1F /* solo */,
-				84FC3F5430A68A5700ED22D6 /* docs */,
+				84BEA80430A2C68C00100D1F /* SoloDolo */,
+				84FC3F5430A68A5700ED22D6 /* ../docs */,
 				84BEA80330A2C68C00100D1F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -87,7 +87,7 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				84BEA80430A2C68C00100D1F /* solo */,
+				84BEA80430A2C68C00100D1F /* SoloDolo */,
 			);
 			name = SoloDolo;
 			packageProductDependencies = (
@@ -289,7 +289,7 @@
 				DEVELOPMENT_TEAM = 8QG8464T65;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = solo/Info.plist;
+				INFOPLIST_FILE = SoloDolo/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = SoloDolo;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "SoloDolo connects to the SoloDolo bridge on your local network to receive ADS-B traffic and GPS data.";
@@ -325,7 +325,7 @@
 				DEVELOPMENT_TEAM = 8QG8464T65;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = solo/Info.plist;
+				INFOPLIST_FILE = SoloDolo/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = SoloDolo;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "SoloDolo connects to the SoloDolo bridge on your local network to receive ADS-B traffic and GPS data.";

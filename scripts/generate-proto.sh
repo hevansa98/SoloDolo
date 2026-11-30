@@ -5,7 +5,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-out_dir="$repo_root/solo/Generated"
+out_dir="$repo_root/solo/SoloDolo/Generated"
 
 mkdir -p "$out_dir"
 # The core protocol plus every stream's payload messages (proto/solodolo/v1/streams/*.proto).

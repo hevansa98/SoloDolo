@@ -22,11 +22,10 @@ For install, run and configuration instructions, see [`dolo/README.md`](dolo/REA
 | Path | Contents |
 |---|---|
 | `dolo/` | Pi bridge (C++20). Build files, sources, tests, `deploy/` scripts |
-| `solo/` | iPad app sources (Xcode target `SoloDolo`) |
+| `solo/` | iPad app: `SoloDolo.xcodeproj` and its sources in `solo/SoloDolo/` (Xcode target `SoloDolo`) |
 | `proto/` | `solodolo.proto` (transport and handshake) and `streams/*.proto` (one file per data stream): the wire contract shared by both halves |
 | `scripts/` | `generate-proto.sh` regenerates Solo's Swift protobuf code |
 | `docs/` | `architecture.md` (the whole system) and `streams.md` (how streams and their versions work) |
-| `SoloDolo.xcodeproj` | Xcode project for Solo |
 
 ## External interfaces
 
@@ -86,7 +85,7 @@ Hardware:
 - A network path to the Pi.
 
 Software:
-- `apple/swift-protobuf` 1.40.x, resolved automatically via Swift Package Manager on first open of `SoloDolo.xcodeproj`.
+- `apple/swift-protobuf` 1.40.x, resolved automatically via Swift Package Manager on first open of `solo/SoloDolo.xcodeproj`.
 
 ### Shared (only needed when changing the wire protocol)
 

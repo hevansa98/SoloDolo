@@ -66,13 +66,16 @@ flowchart LR
 | `proto/solodolo/v1/streams/*.proto` | One file per data stream: the payload messages (`gnss.proto`, `traffic.proto`, `status.proto`). See [`streams.md`](streams.md). |
 | `dolo/` | Pi bridge (C++20, CMake). Self-contained: it never reads anything under `solo/`. See `dolo/README.md` and `dolo/ARCHITECTURE.md`. |
 | `dolo/deploy/` | `install.sh`, `start.sh`, systemd unit, avahi service record |
-| `solo/` | iPad app sources (Xcode target `SoloDolo`) |
-| `solo/Generated/*.pb.swift` | Swift code generated from the `.proto` files (one per file). Don't edit by hand. |
+| `solo/` | iPad app: Xcode project plus `README.md` |
+| `solo/SoloDolo/` | iPad app sources (Xcode target `SoloDolo`) |
+| `solo/SoloDolo/Generated/*.pb.swift` | Swift code generated from the `.proto` files (one per file). Don't edit by hand. |
 | `scripts/generate-proto.sh` | Regenerates the Swift code. Run it after changing the `.proto`. |
-| `SoloDolo.xcodeproj` | Xcode project; depends on `apple/swift-protobuf` 1.40.x via SPM |
+| `solo/SoloDolo.xcodeproj` | Xcode project; depends on `apple/swift-protobuf` 1.40.x via SPM |
 | `docs/` | This document, and [`streams.md`](streams.md) (how streams and their versions work) |
 
 ### Solo source map
+
+Paths are relative to `solo/SoloDolo/`.
 
 | File | Responsibility |
 |---|---|
@@ -213,7 +216,7 @@ To change a payload or add a stream: edit or add a file under `proto/solodolo/v1
 
 ```bash
 brew install swift-protobuf        # once; provides protoc and protoc-gen-swift
-./scripts/generate-proto.sh        # regenerates solo/Generated/*.pb.swift
+./scripts/generate-proto.sh        # regenerates solo/SoloDolo/Generated/*.pb.swift
 ```
 
 ### Debugging
