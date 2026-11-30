@@ -49,6 +49,16 @@ struct TrafficMap: View {
             }
         }
         .mapStyle(.standard(pointsOfInterest: .excludingAll))
+        .overlay(alignment: .topTrailing) {
+            Button("Recenter on Ownship", systemImage: "location.fill") {
+                guard let ownship else { return }
+                withAnimation { camera = Self.region(around: ownship.coordinate) }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .disabled(ownship == nil)
+            .padding()
+        }
         // Jump to ownship when the first position arrives. Later fixes don't move the
         // camera, so panning around isn't undone every second.
         .onChange(of: ownship == nil) {
